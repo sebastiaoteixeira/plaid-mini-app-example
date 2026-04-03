@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+.cache/
+.playwright-mcp/
+.env
+.access_token

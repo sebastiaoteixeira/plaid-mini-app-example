@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Plaid Mini App</title>
+  <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; color: #333; }
+    h1 { margin-bottom: 20px; }
+    button { padding: 10px 20px; font-size: 16px; cursor: pointer; border: none; border-radius: 6px; background: #0a85ea; color: #fff; }
+    button:disabled { background: #aaa; cursor: default; }
+    #status { margin: 16px 0; font-weight: 500; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #eee; }
+    th { background: #f5f5f5; }
+    .section { margin-top: 32px; }
+  </style>
+</head>
+<body>
+  <h1>Plaid Mini App</h1>
+
+  <button id="link-btn">Connect Bank Account</button>
+  <p id="status"></p>
+
+  <div class="section" id="accounts-section" hidden>
+    <h2>Accounts <button id="refresh-balance-btn" style="font-size:13px;padding:4px 12px;margin-left:12px">Refresh Balance</button></h2>
+    <table><thead><tr><th>Name</th><th>Type</th><th>Balance</th></tr></thead><tbody id="accounts-body"></tbody></table>
+  </div>
+
+  <div class="section" id="auth-section" hidden>
+    <h2>Bank Account Numbers</h2>
+    <table><thead><tr><th>IBAN</th><th>BIC</th></tr></thead><tbody id="auth-body"></tbody></table>
+  </div>
+
+  <div class="section" id="recurring-section" hidden>
+    <h2>Recurring Income</h2>
+    <table><thead><tr><th>Merchant</th><th>Frequency</th><th>Amount</th><th>Next Date</th></tr></thead><tbody id="inflows-body"></tbody></table>
+    <h2 style="margin-top:20px">Recurring Expenses</h2>
+    <table><thead><tr><th>Merchant</th><th>Frequency</th><th>Amount</th><th>Next Date</th></tr></thead><tbody id="outflows-body"></tbody></table>
+  </div>
+
+  <div class="section" id="transactions-section" hidden>
+    <h2>Recent Transactions</h2>
+    <table><thead><tr><th>Date</th><th>Name</th><th>Amount</th><th>Category</th></tr></thead><tbody id="transactions-body"></tbody></table>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const linkBtn = document.getElementById('link-btn');
+
+    linkBtn.addEventListener('click', async () => {
+      linkBtn.disabled = true;
+      statusEl.textContent = 'Initializing...';
+
+      const res = await fetch('/api/create_link_token', { method: 'POST' });
+      const { link_token } = await res.json();
+
+      const handler = Plaid.create({
+        token: link_token,
+        onSuccess: async (publicToken) => {
+          statusEl.textContent = 'Exchanging token...';
+          await fetch('/api/exchange_token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ public_token: publicToken }),
+          });
+          statusEl.textContent = 'Linked! Fetching data...';
+          await loadData();
+        },
+        onExit: () => {
+          linkBtn.disabled = false;
+          statusEl.textContent = '';
+        },
+      });
+      handler.open();
+    });
+
+    document.getElementById('refresh-balance-btn').addEventListener('click', async () => {
+      const btn = document.getElementById('refresh-balance-btn');
+      btn.disabled = true;
+      btn.textContent = 'Refreshing...';
+      try {
+        const res = await fetch('/api/balance');
+        const { accounts } = await res.json();
+        const accBody = document.getElementById('accounts-body');
+        accBody.innerHTML = accounts.map(a =>
+          `<tr><td>${a.name}</td><td>${a.type}</td><td>€${a.available ?? '—'} / €${a.current ?? '—'}</td></tr>`
+        ).join('');
+      } catch (e) {
+        console.error('Balance refresh failed:', e);
+      }
+      btn.disabled = false;
+      btn.textContent = 'Refresh Balance';
+    });
+
+    (async () => {
+      const { linked } = await fetch('/api/status').then(r => r.json());
+      if (linked) {
+        statusEl.textContent = 'Already linked. Fetching data...';
+        await loadData();
+      }
+    })();
+
+    async function loadData() {
+      let pending = 4;
+      const done = () => { if (--pending === 0) { statusEl.textContent = 'Done.'; linkBtn.disabled = false; } };
+
+      fetch('/api/accounts').then(r => r.json()).then(({ accounts }) => {
+        document.getElementById('accounts-body').innerHTML = accounts.map(a =>
+          `<tr><td>${a.name}</td><td>${a.type} / ${a.subtype}</td><td>€${a.balance ?? '—'}</td></tr>`
+        ).join('');
+        document.getElementById('accounts-section').hidden = false;
+      }).catch(() => {}).finally(done);
+
+      fetch('/api/auth').then(r => r.ok ? r.json() : null).then(data => {
+        if (data && data.numbers && data.numbers.length) {
+          document.getElementById('auth-body').innerHTML = data.numbers.map(n =>
+            `<tr><td>${n.iban}</td><td>${n.bic}</td></tr>`
+          ).join('');
+          document.getElementById('auth-section').hidden = false;
+        }
+      }).catch(() => {}).finally(done);
+
+      fetch('/api/recurring').then(r => r.ok ? r.json() : null).then(data => {
+        if (data) {
+          document.getElementById('inflows-body').innerHTML = data.inflows.map(s =>
+            `<tr><td>${s.merchant_name}</td><td>${s.frequency}</td><td>€${s.amount ?? '—'}</td><td>${s.next_date}</td></tr>`
+          ).join('');
+          document.getElementById('outflows-body').innerHTML = data.outflows.map(s =>
+            `<tr><td>${s.merchant_name}</td><td>${s.frequency}</td><td>€${s.amount ?? '—'}</td><td>${s.next_date}</td></tr>`
+          ).join('');
+          document.getElementById('recurring-section').hidden = false;
+        }
+      }).catch(() => {}).finally(done);
+
+      fetch('/api/transactions').then(r => r.json()).then(({ transactions }) => {
+        document.getElementById('transactions-body').innerHTML = transactions.map(t =>
+          `<tr><td>${t.date}</td><td>${t.name}</td><td>€${t.amount}</td><td>${t.category || ''}</td></tr>`
+        ).join('');
+        document.getElementById('transactions-section').hidden = false;
+      }).catch(() => {}).finally(done);
+    }
+  </script>
+</body>
+</html>
